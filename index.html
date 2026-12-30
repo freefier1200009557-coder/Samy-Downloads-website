@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>تحميلات</title>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef2ff;--card:#fff;--ink:#14163a;--mut:#5b5f86;--a:#4338ca;--on:#fff;--line:#c7cdf5;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1030;--card:#1b1d48;--ink:#eef0ff;--mut:#a9adda;--a:#a5b4fc;--on:#14163a;--line:#34377a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Cairo,system-ui,sans-serif}
+header,main{max-width:640px;margin:auto;padding:16px}
+header{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+h1{margin:0;margin-inline-end:auto;font-size:2rem;font-weight:900}
+button,.go{font:700 1rem Cairo,system-ui,sans-serif;border:0;border-radius:10px;padding:8px 16px;background:var(--a);color:var(--on);cursor:pointer;text-decoration:none}
+.alt{background:transparent;color:var(--a);border:2px solid var(--line)}
+.row{display:flex;gap:12px;align-items:center;background:var(--card);border-bottom:3px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.row div{margin-inline-end:auto;min-width:0;overflow-wrap:anywhere}
+.row small{display:block;color:var(--mut)}
+dialog{background:var(--card);color:var(--ink);border:2px solid var(--line);border-radius:16px;width:min(92vw,420px)}
+input,select{width:100%;margin:6px 0;padding:10px;font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>تحميلات</h1>
+  <button id="add" hidden aria-label="إضافة">＋</button>
+  <button id="panel" class="alt" hidden>لوحة التحكم</button>
+  <button id="auth" class="alt">دخول بجوجل</button>
+</header>
+<main>
+  <p id="msg" role="status">جاري التحميل…</p>
+  <div id="list"></div>
+</main>
+
+<dialog id="dlg">
+  <h2>إضافة جديدة</h2>
+  <select id="type">
+    <option value="site">موقع (لينك)</option>
+    <option value="app">برنامج (ملف من الجهاز)</option>
+  </select>
+  <input id="name" placeholder="الاسم" maxlength="80">
+  <input id="url" type="url" placeholder="https://example.com" dir="ltr">
+  <input id="file" type="file" hidden>
+  <p id="err" role="alert"></p>
+  <button id="save">حفظ</button>
+  <button id="close" class="alt">إلغاء</button>
+</dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// ===== حط بيانات مشروعك هنا =====
+const SUPABASE_URL = "PUT_PROJECT_URL_HERE";
+const SUPABASE_KEY = "PUT_ANON_PUBLIC_KEY_HERE";
+const ADMIN = "freefier1200009557@gmail.com";
+
+const $ = id => document.getElementById(id);
+if (SUPABASE_URL.startsWith("PUT_")) {
+  $("msg").textContent = "لسه محتاج تحط بيانات Supabase في ملف index.html";
+  $("auth").hidden = true;
+} else start();
+
+function start(){
+  const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  let user = null, editing = false;
+
+  async function load(){
+    const {data, error} = await db.from("items").select("*").order("id", {ascending:false});
+    $("list").textContent = "";
+    $("msg").textContent = error ? "حصلت مشكلة في التحميل، حدّث الصفحة" : data.length ? "" : "لسه مفيش حاجة مضافة";
+    (data || []).forEach(item => {
+      const row = document.createElement("div"); row.className = "row";
+      const info = document.createElement("div"); info.textContent = item.name;
+      const kind = document.createElement("small"); kind.textContent = item.type === "app" ? "برنامج" : "موقع";
+      info.append(kind);
+      const go = document.createElement("a"); go.className = "go";
+      go.textContent = item.type === "app" ? "تحميل" : "فتح";
+      if (/^https?:\/\//i.test(item.url)) go.href = item.url;
+      go.target = "_blank"; go.rel = "noopener";
+      row.append(info, go);
+      if (editing) {
+        const del = document.createElement("button"); del.className = "alt"; del.textContent = "مسح";
+        del.onclick = () => remove(item, del);
+        row.append(del);
+      }
+      $("list").append(row);
+    });
+  }
+
+  async function remove(item, btn){
+    if (btn.textContent !== "متأكد؟") { btn.textContent = "متأكد؟"; return; }
+    const {error} = await db.from("items").delete().eq("id", item.id);
+    if (error) { $("msg").textContent = "المسح فشل"; return; }
+    if (item.path) await db.storage.from("files").remove([item.path]);
+    load();
+  }
+
+  db.auth.onAuthStateChange((_, session) => {
+    user = session?.user || null;
+    const isAdmin = user?.email === ADMIN;
+    $("add").hidden = $("panel").hidden = !isAdmin;
+    if (!isAdmin) editing = false;
+    $("auth").textContent = user ? "خروج" : "دخول بجوجل";
+    setTimeout(load, 0);
+  });
+
+  $("auth").onclick = () => user ? db.auth.signOut()
+    : db.auth.signInWithOAuth({provider:"google", options:{redirectTo: location.origin + location.pathname}});
+  $("panel").onclick = () => { editing = !editing; load(); };
+  $("add").onclick = () => $("dlg").showModal();
+  $("close").onclick = () => $("dlg").close();
+  $("type").onchange = () => {
+    const app = $("type").value === "app";
+    $("file").hidden = !app; $("url").hidden = app;
+  };
+
+  $("save").onclick = async () => {
+    const type = $("type").value, name = $("name").value.trim(), file = $("file").files[0];
+    let url = $("url").value.trim(), path = null;
+    const fail = t => { $("err").textContent = t; $("save").disabled = false; };
+    if (!name) return fail("اكتب الاسم");
+    if (type === "site" && !/^https?:\/\//i.test(url)) return fail("اللينك لازم يبدأ بـ https://");
+    if (type === "app" && !file) return fail("اختار الملف");
+    if (type === "app" && file.size > 50 * 1024 * 1024) return fail("الملف أكبر من 50 ميجا. ارفعه في مكان تاني وضيفه كموقع (لينك)");
+    $("save").disabled = true; $("err").textContent = "جاري الحفظ…";
+    if (type === "app") {
+      path = Date.now() + "-" + file.name.replace(/[^\w.-]/g, "_");
+      const up = await db.storage.from("files").upload(path, file);
+      if (up.error) return fail("رفع الملف فشل: " + up.error.message);
+      url = db.storage.from("files").getPublicUrl(path, {download: file.name}).data.publicUrl;
+    }
+    const {error} = await db.from("items").insert({type, name, url, path});
+    if (error) return fail("الحفظ فشل: " + error.message);
+    $("name").value = $("url").value = $("file").value = $("err").textContent = "";
+    $("save").disabled = false; $("dlg").close(); load();
+  };
+}
+</script>
+</body>
+</html>

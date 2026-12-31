@@ -20,6 +20,9 @@ button,.go{font:700 1rem Cairo,system-ui,sans-serif;border:0;border-radius:10px;
 .row small{display:block;color:var(--mut)}
 dialog{background:var(--card);color:var(--ink);border:2px solid var(--line);border-radius:16px;width:min(92vw,420px)}
 input,select{width:100%;margin:6px 0;padding:10px;font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.row img{width:48px;height:48px;object-fit:cover;border-radius:10px}
+.row{flex-wrap:wrap}
+label{display:block;margin-top:8px}label input[type=checkbox]{width:auto;margin-inline-end:8px}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -31,12 +34,13 @@ input,select{width:100%;margin:6px 0;padding:10px;font:inherit;border-radius:8px
   <button id="auth" class="alt">دخول بجوجل</button>
 </header>
 <main>
+  <p id="count" hidden></p>
   <p id="msg" role="status">جاري التحميل…</p>
   <div id="list"></div>
 </main>
 
 <dialog id="dlg">
-  <h2>إضافة جديدة</h2>
+  <h2 id="title">إضافة جديدة</h2>
   <select id="type">
     <option value="site">موقع (لينك)</option>
     <option value="app">برنامج (ملف من الجهاز)</option>
@@ -44,9 +48,21 @@ input,select{width:100%;margin:6px 0;padding:10px;font:inherit;border-radius:8px
   <input id="name" placeholder="الاسم" maxlength="80">
   <input id="url" type="url" placeholder="https://example.com" dir="ltr">
   <input id="file" type="file" hidden>
+  <label>الصورة (اختياري)<input id="img" type="file" accept="image/*"></label>
+  <input id="pass" placeholder="كلمة سر (اختياري، 6 على الأقل)" autocomplete="off">
+  <label id="nolockbox"><input id="nolock" type="checkbox">شيل كلمة السر</label>
   <p id="err" role="alert"></p>
   <button id="save">حفظ</button>
   <button id="close" class="alt">إلغاء</button>
+</dialog>
+
+<dialog id="ask">
+  <h2>ادخل الكود</h2>
+  <input id="code" type="password" autocomplete="off">
+  <p id="askerr" role="alert"></p>
+  <button id="ok">تأكيد</button>
+  <a id="opened" class="go" target="_blank" rel="noopener" hidden>فتح</a>
+  <button id="askclose" class="alt">إغلاق</button>
 </dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
@@ -64,77 +80,145 @@ if (SUPABASE_URL.startsWith("PUT_")) {
 
 function start(){
   const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-  let user = null, editing = false;
+  let user = null, editing = false, current = null, asking = null, counted = false;
+  const isAdmin = () => user?.email === ADMIN;
+  const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+  const web = u => /^https?:\/\//i.test(u || "");
 
   async function load(){
     const {data, error} = await db.from("items").select("*").order("id", {ascending:false});
     $("list").textContent = "";
     $("msg").textContent = error ? "حصلت مشكلة في التحميل، حدّث الصفحة" : data.length ? "" : "لسه مفيش حاجة مضافة";
+    $("count").hidden = !editing;
+    if (editing) {
+      const v = await db.from("visits").select("total").single();
+      $("count").textContent = "عدد الزوار: " + (v.data ? v.data.total : "؟");
+    }
     (data || []).forEach(item => {
-      const row = document.createElement("div"); row.className = "row";
-      const info = document.createElement("div"); info.textContent = item.name;
-      const kind = document.createElement("small"); kind.textContent = item.type === "app" ? "برنامج" : "موقع";
-      info.append(kind);
-      const go = document.createElement("a"); go.className = "go";
-      go.textContent = item.type === "app" ? "تحميل" : "فتح";
-      if (/^https?:\/\//i.test(item.url)) go.href = item.url;
-      go.target = "_blank"; go.rel = "noopener";
-      row.append(info, go);
+      const row = el("div", "", "row");
+      if (web(item.image)) { const img = el("img"); img.src = item.image; img.alt = ""; row.append(img); }
+      const info = el("div", item.name);
+      info.append(el("small", (item.type === "app" ? "برنامج" : "موقع") + (item.hidden ? " (مخفي)" : "")));
+      row.append(info);
+      const label = item.type === "app" ? "تحميل" : "فتح";
+      if (item.locked) {
+        const b = el("button", label + " 🔒");
+        b.onclick = () => { asking = item; $("code").value = $("askerr").textContent = ""; $("opened").hidden = true; $("ok").hidden = false; $("ask").showModal(); };
+        row.append(b);
+      } else {
+        const go = el("a", label, "go");
+        if (web(item.url)) go.href = item.url;
+        go.target = "_blank"; go.rel = "noopener"; row.append(go);
+      }
       if (editing) {
-        const del = document.createElement("button"); del.className = "alt"; del.textContent = "مسح";
-        del.onclick = () => remove(item, del);
-        row.append(del);
+        const edit = el("button", "تعديل", "alt"); edit.onclick = () => openForm(item);
+        const eye = el("button", item.hidden ? "إظهار" : "إخفاء", "alt");
+        eye.onclick = async () => { const r = await db.from("items").update({hidden: !item.hidden}).eq("id", item.id); if (r.error) $("msg").textContent = "التعديل فشل"; else load(); };
+        const del = el("button", "مسح", "alt"); del.onclick = () => remove(item, del);
+        row.append(edit, eye, del);
       }
       $("list").append(row);
     });
   }
 
+  const pathOf = u => u && u.includes("/files/") ? decodeURIComponent(u.split("/files/")[1].split("?")[0]) : null;
+
   async function remove(item, btn){
     if (btn.textContent !== "متأكد؟") { btn.textContent = "متأكد؟"; return; }
+    let path = item.path;
+    if (item.locked) path = (await db.from("secrets").select("path").eq("item_id", item.id).single()).data?.path;
     const {error} = await db.from("items").delete().eq("id", item.id);
     if (error) { $("msg").textContent = "المسح فشل"; return; }
-    if (item.path) await db.storage.from("files").remove([item.path]);
+    const files = [path, pathOf(item.image)].filter(Boolean);
+    if (files.length) await db.storage.from("files").remove(files);
     load();
+  }
+
+  async function upload(file){
+    const path = crypto.randomUUID() + "-" + file.name.replace(/[^\w.-]/g, "_");
+    const up = await db.storage.from("files").upload(path, file);
+    if (up.error) throw new Error("رفع الملف فشل: " + up.error.message);
+    return {path, url: db.storage.from("files").getPublicUrl(path).data.publicUrl};
+  }
+
+  function openForm(item){
+    current = item;
+    $("title").textContent = item ? "تعديل" : "إضافة جديدة";
+    $("name").value = item ? item.name : "";
+    $("url").value = $("file").value = $("img").value = $("pass").value = $("err").textContent = "";
+    $("nolock").checked = false; $("nolockbox").hidden = !item?.locked;
+    $("type").hidden = !!item; $("type").value = "site"; $("type").onchange();
+    if (item) $("url").hidden = $("file").hidden = true;
+    $("dlg").showModal();
   }
 
   db.auth.onAuthStateChange((_, session) => {
     user = session?.user || null;
-    const isAdmin = user?.email === ADMIN;
-    $("add").hidden = $("panel").hidden = !isAdmin;
-    if (!isAdmin) editing = false;
+    $("add").hidden = $("panel").hidden = !isAdmin();
+    if (!isAdmin()) editing = false;
     $("auth").textContent = user ? "خروج" : "دخول بجوجل";
-    setTimeout(load, 0);
+    setTimeout(async () => {
+      let seen = true;
+      try { seen = !!localStorage.getItem("visited"); } catch {}
+      if (!seen && !counted && !isAdmin()) {
+        counted = true;
+        const r = await db.rpc("add_visit");
+        if (!r.error) try { localStorage.setItem("visited", "1"); } catch {}
+      }
+      load();
+    }, 0);
   });
 
   $("auth").onclick = () => user ? db.auth.signOut()
     : db.auth.signInWithOAuth({provider:"google", options:{redirectTo: location.origin + location.pathname}});
   $("panel").onclick = () => { editing = !editing; load(); };
-  $("add").onclick = () => $("dlg").showModal();
+  $("add").onclick = () => openForm(null);
   $("close").onclick = () => $("dlg").close();
+  $("askclose").onclick = () => $("ask").close();
   $("type").onchange = () => {
     const app = $("type").value === "app";
     $("file").hidden = !app; $("url").hidden = app;
   };
 
+  $("ok").onclick = async () => {
+    $("askerr").textContent = "لحظة…";
+    const {data, error} = await db.rpc("unlock", {p_id: asking.id, p_pass: $("code").value});
+    if (error || !web(data)) { $("askerr").textContent = error ? "حصلت مشكلة" : "الكود غلط"; return; }
+    $("askerr").textContent = "الكود صح";
+    $("opened").href = data; $("opened").hidden = false; $("ok").hidden = true;
+  };
+
   $("save").onclick = async () => {
-    const type = $("type").value, name = $("name").value.trim(), file = $("file").files[0];
-    let url = $("url").value.trim(), path = null;
+    const type = $("type").value, name = $("name").value.trim(), pass = $("pass").value.trim();
+    const file = $("file").files[0], pic = $("img").files[0], url = $("url").value.trim();
     const fail = t => { $("err").textContent = t; $("save").disabled = false; };
     if (!name) return fail("اكتب الاسم");
-    if (type === "site" && !/^https?:\/\//i.test(url)) return fail("اللينك لازم يبدأ بـ https://");
-    if (type === "app" && !file) return fail("اختار الملف");
-    if (type === "app" && file.size > 50 * 1024 * 1024) return fail("الملف أكبر من 50 ميجا. ارفعه في مكان تاني وضيفه كموقع (لينك)");
+    if (pass && pass.length < 6) return fail("كلمة السر 6 حروف على الأقل");
+    if (!current && type === "site" && !web(url)) return fail("اللينك لازم يبدأ بـ https://");
+    if (!current && type === "app" && !file) return fail("اختار الملف");
+    if (file && file.size > 50 * 1024 * 1024) return fail("الملف أكبر من 50 ميجا");
     $("save").disabled = true; $("err").textContent = "جاري الحفظ…";
-    if (type === "app") {
-      path = Date.now() + "-" + file.name.replace(/[^\w.-]/g, "_");
-      const up = await db.storage.from("files").upload(path, file);
-      if (up.error) return fail("رفع الملف فشل: " + up.error.message);
-      url = db.storage.from("files").getPublicUrl(path, {download: file.name}).data.publicUrl;
-    }
-    const {error} = await db.from("items").insert({type, name, url, path});
-    if (error) return fail("الحفظ فشل: " + error.message);
-    $("name").value = $("url").value = $("file").value = $("err").textContent = "";
-    $("save").disabled = false; $("dlg").close(); load();
+    try {
+      const row = {name};
+      if (pic) row.image = (await upload(pic)).url;
+      let id = current?.id;
+      if (current) {
+        const r = await db.from("items").update(row).eq("id", id);
+        if (r.error) throw r.error;
+      } else {
+        Object.assign(row, {type, url, hidden: !!pass});
+        if (type === "app") Object.assign(row, await upload(file));
+        const r = await db.from("items").insert(row).select("id").single();
+        if (r.error) throw r.error;
+        id = r.data.id;
+      }
+      if (pass || $("nolock").checked) {
+        const r = await db.rpc("set_password", {p_id: id, p_pass: pass || null});
+        if (r.error) throw r.error;
+        if (!current) await db.from("items").update({hidden: false}).eq("id", id);
+      }
+      $("save").disabled = false; $("dlg").close(); load();
+    } catch (e) { fail("الحفظ فشل: " + e.message); }
   };
 }
 </script>
